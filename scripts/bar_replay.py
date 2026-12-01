@@ -5,6 +5,7 @@
   python -X utf8 scripts/bar_replay.py --csv sample_data/fake_minute_bars.csv --day 20990105
   ... --ext sample_data/fake_judge_replay.jsonl     기록해 둔 판단(신호 · 거르기)을 가상 시계대로 다시 튼다
   ... --amount 500000 --max-orders 3 --order-mode market --strategy supertrend
+  ... --tf 5m          5분봉(5 로 써도 같다)
 판단 기록을 재생 입력으로 바꾸기: python -X utf8 -m judge.replay logs/judge_YYYYMMDD.jsonl --out 판단재현.jsonl
 출력: 화면 요약 + --out 폴더(기본 data/bt_replay_<날짜>_<시각>/)에 실행기 기록 all/strategy_live_*.jsonl · round_trips.csv
   (화면 백테스트 탭이 이 폴더를 목록에 보인다). --out 폴더는 비어 있어야 한다(남은 상태를 이어받아 결과가 섞이지 않게).
@@ -24,7 +25,32 @@ from kis import config  # noqa: E402,F401  (stdout UTF-8 고정)
 from execution.modes import MODES  # noqa: E402
 from replay.bars import BarReplayRunner, read_bars  # noqa: E402
 from strategy.base import parse_params  # noqa: E402
+from strategy.data import parse_tf  # noqa: E402
 from strategy.ported import load_strategy  # noqa: E402
+
+
+def tf_minutes(text: str) -> int:
+    """봉 분: '5' 와 '5m' 둘 다 받는다(봉 백테스트 strategy_backtest.py 의 --tf 와 같은 꼴도). 일봉 '1d' 는 받지 않는다."""
+    t = str(text).strip().lower()
+    if t.isdigit() and int(t) > 0:
+        return int(t)
+    try:
+        kind, minutes = parse_tf(t)
+    except ValueError:
+        kind, minutes = "", 0
+    if kind != "m" or minutes <= 0:
+        raise argparse.ArgumentTypeError(f"봉 재생은 분봉만 — 1 · 5 또는 1m · 5m 처럼(받은 값: {text})")
+    return minutes
+
+
+def leftover_line(s: dict) -> str:
+    """장 끝에 남은 포지션 한 줄(봉 재생은 장 끝에 정리하지 않는다). 없으면 빈 문자열."""
+    pos = s.get("positions") or {}
+    if not pos:
+        return ""
+    names = " · ".join(f"{c} {p.get('qty', 0)}주" for c, p in sorted(pos.items()))
+    return (f"  남은 포지션 {len(pos)}개({names}) · 미실현 {s.get('unrealized', 0):,.0f}원"
+            " — 장 끝에 정리하지 않은 몫, 위 실현 손익에 들어 있지 않음")
 
 
 def main(argv=None) -> int:
@@ -35,7 +61,7 @@ def main(argv=None) -> int:
     ap.add_argument("--day", default="", help="YYYYMMDD(비우면 CSV 의 마지막 날). 앞 날짜 봉은 지표 예열로 쓴다")
     ap.add_argument("--strategy", default="supertrend")
     ap.add_argument("--param", action="append", default=[], help="전략 값 이름=값(여러 번)")
-    ap.add_argument("--tf", type=int, default=1)
+    ap.add_argument("--tf", type=tf_minutes, default=1, help="봉 분: 1 · 5 또는 1m · 5m(기본 1)")
     ap.add_argument("--order-mode", choices=list(MODES), default="limit")
     ap.add_argument("--amount", type=float, default=1_000_000)
     ap.add_argument("--max-amount", type=float, default=None)
@@ -68,6 +94,9 @@ def main(argv=None) -> int:
     rt = r.round_trips()
     rt.to_csv(out / "round_trips.csv", index=False, encoding="utf-8-sig")
     print(f"  한 번 사고팔기 {len(rt)}건 · 실현 {s['realized']:,.0f}원 · 오늘 진입 {s['entries_today']}회 (수수료 · 세금 전)")
+    left = leftover_line(s)
+    if left:
+        print(left)
     try:                                                        # 이 프로그램 폴더 안이면 폴더 기준 경로(data/…), 밖이면 폴더 이름만
         shown = out.resolve().relative_to(ROOT).as_posix()
     except ValueError:

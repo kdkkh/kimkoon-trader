@@ -90,3 +90,41 @@ def test_script_writes_round_trips(tmp_path):
                          str(SD / "fake_minute_bars.csv"), "--out", str(out)], cwd=ROOT, capture_output=True, text=True,
                         encoding="utf-8")
     assert r2.returncode == 2 and "비어 있지 않습니다" in r2.stdout             # 남은 상태를 이어받지 않게
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location("bar_replay_t", ROOT / "scripts" / "bar_replay.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_tf_accepts_number_and_m_form():
+    import argparse
+    m = _script()
+    assert m.tf_minutes("5") == 5 and m.tf_minutes("5m") == 5 and m.tf_minutes("1M") == 1
+    for bad in ("1d", "0", "abc", "5x"):
+        try:
+            m.tf_minutes(bad)
+        except argparse.ArgumentTypeError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_leftover_line_shows_open_positions():
+    m = _script()
+    assert m.leftover_line({"positions": {}, "unrealized": 0}) == ""
+    line = m.leftover_line({"positions": {"999902": {"qty": 3}, "999901": {"qty": 7}}, "unrealized": 37300})
+    assert "남은 포지션 2개" in line and "999901 7주 · 999902 3주" in line and "37,300원" in line
+
+
+def test_script_tf_5m_same_as_5(tmp_path):
+    outs = []
+    for tf in ("5", "5m"):
+        out = tmp_path / f"tf{tf}"
+        r = subprocess.run([sys.executable, "-X", "utf8", "-B", str(ROOT / "scripts" / "bar_replay.py"), "--csv",
+                            str(SD / "fake_minute_bars.csv"), "--day", DAY, "--tf", tf, "--out", str(out)],
+                           cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == 0, r.stdout + r.stderr
+        outs.append(pd.read_csv(out / "round_trips.csv", encoding="utf-8-sig"))
+    assert outs[0].equals(outs[1])
